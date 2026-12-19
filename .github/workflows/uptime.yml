@@ -1,0 +1,50 @@
+# Checks every 10 minutes that flovant.ru answers: the main page, the server's health check (and that
+# the request form is configured) and the client cabinet. A failed check fails the run, and GitHub
+# emails the account that set up this workflow. For a Telegram message too, add two repository secrets:
+# UPTIME_TG_TOKEN (a bot token) and UPTIME_TG_CHAT (your Telegram id; write to the bot first).
+# GitHub pauses scheduled workflows in a repository with no activity for 60 days: then turn it back on
+# under Actions.
+name: flovant.ru доступен
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Проверить сайт, форму заявок и кабинет
+        env:
+          TG_TOKEN: ${{ secrets.UPTIME_TG_TOKEN }}
+          TG_CHAT: ${{ secrets.UPTIME_TG_CHAT }}
+        run: |
+          fail=""
+          get() { curl -s -o /tmp/body -w '%{http_code}' --max-time 20 -A 'FlovantUptime/1.0 (monitor)' "$1" || true; }
+          for url in https://flovant.ru/ https://flovant.ru/api/health https://flovant.ru/cabinet/; do
+            code=""
+            for i in 1 2 3; do
+              code=$(get "$url")
+              [ "$code" = "200" ] && break
+              sleep 20
+            done
+            if [ "$code" != "200" ]; then fail="$fail\n$url — ответ $code"; continue; fi
+            if [ "$url" = "https://flovant.ru/api/health" ] && ! grep -q '"form":true' /tmp/body; then
+              fail="$fail\nформа заявок не настроена (api/health: $(cat /tmp/body))"
+            fi
+          done
+          if [ -n "$fail" ]; then
+            printf "Не работает:$fail\n"
+            echo "::error::flovant.ru: проверка не прошла"
+            if [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
+              curl -s --max-time 20 "https://api.telegram.org/bot$TG_TOKEN/sendMessage" \
+                --data-urlencode "chat_id=$TG_CHAT" \
+                --data-urlencode "text=$(printf "⚠️ flovant.ru не отвечает:$fail")" > /dev/null || true
+            fi
+            exit 1
+          fi
+          echo "flovant.ru: всё отвечает"
